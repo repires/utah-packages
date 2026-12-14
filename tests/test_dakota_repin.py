@@ -382,6 +382,7 @@ class PrBodyTest(unittest.TestCase):
         body = render_pr_body(before, after, SOURCE, repin, [])
         self.assertIn("| factory | 468 | 469 | +1 |", body)
         self.assertIn("Stale mappings: 94 -> 0.", body)
+        self.assertIn("stale before the refresh, with their classification at the old pin", body)
         self.assertIn("- `e0.bst`: hummingbird -> factory", body)
         self.assertIn("more in the report", body)
         self.assertIn("| needs_review | 0 | 45 |", body)

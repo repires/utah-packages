@@ -377,7 +377,7 @@ def render_pr_body(before: dict, after: dict, old_source: dict, repin: dict,
         f"{len(after.get('stale_mappings', []))}.", ""]
     moved = before.get("stale_mappings", [])
     if moved:
-        lines += ["Recorded dispositions moved by the refresh "
+        lines += ["Recorded dispositions that were stale before the refresh, with their classification at the old pin "
                   "(the table above counts live-classified packages, so these show no change there):",
                   ""]
         for item in moved[:BODY_DRIFT_ROWS]:
