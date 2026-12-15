@@ -22,6 +22,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -374,6 +375,7 @@ def selected(locks: dict[str, dict], name: str | None) -> list[dict]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("package", nargs="?")
+    parser.add_argument("--jobs", type=int, default=8, help="parallel package verifications")
     parser.add_argument("--config", type=Path, default=Path("config/upstream-sources.json"))
     parser.add_argument("--output", type=Path, default=Path("sources"))
     parser.add_argument("--report-dir", type=Path, default=Path("reports/source-pipeline"))
@@ -400,7 +402,8 @@ def main() -> int:
     # without its source.
     full_inventory = args.package is None
     unavailable: list[dict] = []
-    for package in selected(locks, args.package):
+
+    def verify_one(package):
         if package.get("no_upstream_source"):
             # A handful of recipes ship no archive at all: color-filesystem
             # creates four directories and an rpm macro file, so its spec has
@@ -420,10 +423,7 @@ def main() -> int:
                 "result": "accepted",
                 "no_upstream_source": True,
             }
-            args.report_dir.mkdir(parents=True, exist_ok=True)
-            (args.report_dir / f"{name}.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-            print(json.dumps(report, sort_keys=True))
-            continue
+            return (name, report, None, True)
         missing = {"name", "sha512"} - package.keys()
         if missing:
             raise SystemExit(f"invalid direct-source entry: missing {', '.join(sorted(missing))}")
@@ -454,6 +454,8 @@ def main() -> int:
         ):
             raise SystemExit("invalid direct-source entry: fallback_urls must be a list of non-empty URLs")
         report: dict[str, object] = {"package": name, "checked_at": datetime.now(UTC).isoformat()}
+        unavailable_entry = None
+        ok = True
         if url is not None:
             report["url"] = url
         try:
@@ -504,17 +506,26 @@ def main() -> int:
             # is recorded and the run continues, so one outage cannot block the
             # rest of the inventory; integrity failures still fail closed.
             candidate.unlink(missing_ok=True)
-            unavailable.append({"package": name, "error": str(error), **({"url": url} if url else {})})
+            unavailable_entry = {"package": name, "error": str(error), **({"url": url} if url else {})}
             report.update({"result": "unavailable", "error": str(error)})
             if not full_inventory:
-                succeeded = False
+                ok = False
         except Exception as error:  # Do not replace an accepted source.
             candidate.unlink(missing_ok=True)
-            succeeded = False
+            ok = False
             report.update({"result": "rejected", "error": str(error)})
-        args.report_dir.mkdir(parents=True, exist_ok=True)
-        (args.report_dir / f"{name}.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-        print(json.dumps(report, sort_keys=True))
+        return (name, report, unavailable_entry, ok)
+
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        futures = [pool.submit(verify_one, package) for package in selected(locks, args.package)]
+        for future in futures:
+            name, report, entry, ok = future.result()
+            succeeded = succeeded and ok
+            if entry is not None:
+                unavailable.append(entry)
+            args.report_dir.mkdir(parents=True, exist_ok=True)
+            (args.report_dir / f"{name}.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            print(json.dumps(report, sort_keys=True))
     if full_inventory:
         report_unavailable(unavailable, args.report_dir)
     return 0 if succeeded else 1
